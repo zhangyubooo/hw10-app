@@ -32,3 +32,11 @@ export const ButtonText = {
   letterSpacing: 2.5,
   textTransform: 'uppercase',
 } as const;
+
+/** The gold order number above a card. Its size and row height follow the card. */
+export const OrderNumberText = {
+  textAlign: 'center',
+  color: Colors.gold,
+  fontWeight: '600',
+  fontVariant: ['tabular-nums'],
+} as const;

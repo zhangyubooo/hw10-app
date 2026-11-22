@@ -1,4 +1,5 @@
-import { memo } from 'react';
+import { memo, type ReactNode } from 'react';
+import { StyleSheet } from 'react-native';
 import Svg, {
   Circle,
   Ellipse,
@@ -17,38 +18,67 @@ import type { Card, Shape } from '@/data/deck';
 // Every card is drawn in a 70 × 120 box (7:12), then scaled to its on-screen size.
 const VIEW_WIDTH = 70;
 const VIEW_HEIGHT = 120;
-const VIEW_BOX = `0 0 ${VIEW_WIDTH} ${VIEW_HEIGHT}`;
 const CORNER_RADIUS = VIEW_WIDTH * 0.06;
 const BORDER_INSET = VIEW_WIDTH * 0.05;
 const GLYPH_STROKE = 1.3;
+const THUMB_GLYPH_STROKE = 2.2;
 
-/** The card surface and the thin inset ink border shared by front and back. */
-function CardFrame() {
+/**
+ * Transparent margin, in points, drawn around every card inside its bitmap.
+ * iOS does not antialias the edge of a layer, so a rotated card whose surface
+ * reached the edge of its bitmap would have stair-stepped sides. With the
+ * margin, the card's edge is ordinary antialiased drawing inside the bitmap.
+ */
+const BLEED = 1;
+
+type CardSvgProps = { width: number; height: number; border?: boolean; children?: ReactNode };
+
+/**
+ * The card surface, optionally with the thin inset ink border shared by front
+ * and back. It lays out as exactly `width` × `height`; the bleed hangs outside.
+ * Pass sizes from `cardSize()` so the bitmap is a whole number of pixels.
+ */
+function CardSvg({ width, height, border = true, children }: CardSvgProps) {
+  // The 70 × 120 drawing maps onto exactly width × height points.
+  const bleedX = (BLEED * VIEW_WIDTH) / width;
+  const bleedY = (BLEED * VIEW_HEIGHT) / height;
   return (
-    <>
+    <Svg
+      width={width + BLEED * 2}
+      height={height + BLEED * 2}
+      viewBox={`${-bleedX} ${-bleedY} ${VIEW_WIDTH + bleedX * 2} ${VIEW_HEIGHT + bleedY * 2}`}
+      preserveAspectRatio="none"
+      style={styles.bleed}>
       <Rect width={VIEW_WIDTH} height={VIEW_HEIGHT} rx={CORNER_RADIUS} fill={Colors.card} />
-      <Rect
-        x={BORDER_INSET}
-        y={BORDER_INSET}
-        width={VIEW_WIDTH - BORDER_INSET * 2}
-        height={VIEW_HEIGHT - BORDER_INSET * 2}
-        rx={CORNER_RADIUS * 0.5}
-        fill="none"
-        stroke={Colors.ink}
-        strokeWidth={0.6}
-      />
-    </>
+      {border ? (
+        <Rect
+          x={BORDER_INSET}
+          y={BORDER_INSET}
+          width={VIEW_WIDTH - BORDER_INSET * 2}
+          height={VIEW_HEIGHT - BORDER_INSET * 2}
+          rx={CORNER_RADIUS * 0.5}
+          fill="none"
+          stroke={Colors.ink}
+          strokeWidth={0.6}
+        />
+      ) : null}
+      {children}
+    </Svg>
   );
 }
 
-function GlyphShape({ shape }: { shape: Shape }) {
+const styles = StyleSheet.create({
+  bleed: { margin: -BLEED },
+});
+
+function GlyphShape({ shape, strokeWidth }: { shape: Shape; strokeWidth: number }) {
   const color = shape.gold ? Colors.gold : Colors.ink;
   const paint = shape.fill
     ? { fill: color, stroke: 'none' }
     : {
         fill: 'none',
         stroke: color,
-        strokeWidth: GLYPH_STROKE,
+        strokeWidth,
         strokeLinecap: 'round' as const,
         strokeLinejoin: 'round' as const,
       };
@@ -92,15 +122,23 @@ function nameLines(name: string): string[] {
   return best;
 }
 
-type CardFaceProps = { card: Card; width: number };
+type CardFaceProps = {
+  card: Card;
+  width: number;
+  height: number;
+  /**
+   * For thumbnails: no name and no border, which are too fine to draw at that
+   * size, and a heavier glyph stroke so the figure still reads.
+   */
+  simplified?: boolean;
+};
 
 /** A face-up card: index at the top, glyph in the middle, name at the bottom. */
-export const CardFace = memo(function CardFace({ card, width }: CardFaceProps) {
-  const lines = nameLines(card.name);
+export const CardFace = memo(function CardFace({ card, width, height, simplified }: CardFaceProps) {
+  const lines = simplified ? [] : nameLines(card.name);
   const firstBaseline = lines.length === 1 ? 107 : 103.5;
   return (
-    <Svg width={width} height={(width * VIEW_HEIGHT) / VIEW_WIDTH} viewBox={VIEW_BOX}>
-      <CardFrame />
+    <CardSvg width={width} height={height} border={!simplified}>
       <SvgText
         x={VIEW_WIDTH / 2}
         y={15.5}
@@ -113,7 +151,11 @@ export const CardFace = memo(function CardFace({ card, width }: CardFaceProps) {
       </SvgText>
       <G transform="translate(35 57)">
         {card.face.shapes.map((shape, i) => (
-          <GlyphShape key={i} shape={shape} />
+          <GlyphShape
+            key={i}
+            shape={shape}
+            strokeWidth={simplified ? THUMB_GLYPH_STROKE : GLYPH_STROKE}
+          />
         ))}
       </G>
       {lines.map((text, i) => (
@@ -129,25 +171,24 @@ export const CardFace = memo(function CardFace({ card, width }: CardFaceProps) {
           {text}
         </SvgText>
       ))}
-    </Svg>
+    </CardSvg>
   );
 });
 
-type CardBackProps = { width: number };
+type CardBackProps = { width: number; height: number };
 
 /**
  * The one back shared by all 78 cards. Ink only, and point-symmetric: rotating
  * it 180° gives the identical image, so a reversed card cannot be told apart
  * while face-down.
  */
-export const CardBack = memo(function CardBack({ width }: CardBackProps) {
+export const CardBack = memo(function CardBack({ width, height }: CardBackProps) {
   const cx = VIEW_WIDTH / 2;
   const cy = VIEW_HEIGHT / 2;
   const outer = 18;
   const stroke = { fill: 'none', stroke: Colors.ink, strokeWidth: 0.9 };
   return (
-    <Svg width={width} height={(width * VIEW_HEIGHT) / VIEW_WIDTH} viewBox={VIEW_BOX}>
-      <CardFrame />
+    <CardSvg width={width} height={height}>
       <Circle cx={cx} cy={cy} r={outer} {...stroke} />
       <Polygon
         points={`${cx},${cy - outer} ${cx + outer},${cy} ${cx},${cy + outer} ${cx - outer},${cy}`}
@@ -157,6 +198,6 @@ export const CardBack = memo(function CardBack({ width }: CardBackProps) {
       <Circle cx={cx} cy={cy} r={8} {...stroke} />
       <Line x1={cx} y1={cy - outer} x2={cx} y2={BORDER_INSET} {...stroke} />
       <Line x1={cx} y1={cy + outer} x2={cx} y2={VIEW_HEIGHT - BORDER_INSET} {...stroke} />
-    </Svg>
+    </CardSvg>
   );
 });

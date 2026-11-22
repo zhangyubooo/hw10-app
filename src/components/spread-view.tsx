@@ -2,9 +2,9 @@ import { useState } from 'react';
 import { StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 
 import { CardFace } from '@/components/card-art';
-import { Colors } from '@/constants/theme';
+import { OrderNumberText } from '@/constants/theme';
 import { getCard, type DrawnCard } from '@/data/deck';
-import { NUMBER_HEIGHT, computeSpread } from '@/utils/layout';
+import { computeSpread } from '@/utils/layout';
 
 type SpreadViewProps = { cards: DrawnCard[] };
 
@@ -37,16 +37,28 @@ export function SpreadView({ cards }: SpreadViewProps) {
             const left = center.x - spread.cardWidth / 2;
             const top = center.y - spread.cardHeight / 2;
             return (
-              <View key={i} style={[styles.cell, { left, top: top - NUMBER_HEIGHT, width: spread.cardWidth }]}>
-                {/* The number is outside the rotated face, so it is always upright. */}
-                <Text allowFontScaling={false} style={styles.number}>
+              <View
+                key={i}
+                style={[styles.cell, { left, top: top - spread.numberHeight, width: spread.cardWidth }]}>
+                {/* The number is outside the rotated face, so it is always upright.
+                    Its size and row height come from the spread, scaled to the cards. */}
+                <Text
+                  allowFontScaling={false}
+                  style={[
+                    styles.number,
+                    {
+                      height: spread.numberHeight,
+                      lineHeight: spread.numberHeight,
+                      fontSize: spread.numberSize,
+                    },
+                  ]}>
                   {i + 1}
                 </Text>
                 <View
                   accessible
                   accessibilityLabel={`${card.name}${drawn.reversed ? ', reversed' : ''}`}
                   style={drawn.reversed ? styles.reversed : undefined}>
-                  <CardFace card={card} width={spread.cardWidth} />
+                  <CardFace card={card} width={spread.cardWidth} height={spread.cardHeight} />
                 </View>
               </View>
             );
@@ -64,13 +76,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
   },
   number: {
-    height: NUMBER_HEIGHT,
-    lineHeight: NUMBER_HEIGHT - 2,
-    textAlign: 'center',
-    color: Colors.gold,
-    fontSize: 13,
-    fontWeight: '600',
-    fontVariant: ['tabular-nums'],
+    ...OrderNumberText,
   },
   reversed: {
     transform: [{ rotate: '180deg' }],

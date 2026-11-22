@@ -4,6 +4,7 @@ import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-na
 import Animated, {
   Easing,
   FadeIn,
+  FadeOut,
   useAnimatedStyle,
   useSharedValue,
   withTiming,
@@ -17,7 +18,7 @@ import { ButtonText, Colors, MAX_CARDS, Spacing } from '@/constants/theme';
 import { getCard, shuffleDeck, type DrawnCard } from '@/data/deck';
 import { addReading, createReading } from '@/storage/readings';
 import { hapticLight, hapticWarning } from '@/utils/haptics';
-import { NUMBER_HEIGHT, computeSpread, trayCenterX } from '@/utils/layout';
+import { cardSize, computeSpread, numberMetrics, trayCenterX, type Spread } from '@/utils/layout';
 import { ringGeometry, slotAtPoint } from '@/utils/ring-geometry';
 
 const TOP_BAR_HEIGHT = 44;
@@ -42,6 +43,11 @@ type RoundState = {
   /** True once every card in the spread is face-up. */
   flipped: boolean;
   saveFailed: boolean;
+  /**
+   * The previous round's revealed cards, in order, while they animate away
+   * after NEW DRAW. They are no longer part of the round, only of the picture.
+   */
+  leaving: { round: number; cards: { slot: number; drawn: DrawnCard }[] } | null;
 };
 
 type RoundAction =
@@ -52,7 +58,8 @@ type RoundAction =
   | { type: 'flipped' }
   | { type: 'saveFailed' }
   | { type: 'saveErrorShown' }
-  | { type: 'newDraw' };
+  | { type: 'newDraw' }
+  | { type: 'left' };
 
 /** The deck is shuffled here and nowhere else: once per round. */
 function newRound(round: number): RoundState {
@@ -64,6 +71,7 @@ function newRound(round: number): RoundState {
     phase: 'select',
     flipped: false,
     saveFailed: false,
+    leaving: null,
   };
 }
 
@@ -97,7 +105,18 @@ function reducer(state: RoundState, action: RoundAction): RoundState {
     case 'saveErrorShown':
       return { ...state, saveFailed: false };
     case 'newDraw':
-      return state.phase === 'reveal' ? newRound(state.round + 1) : state;
+      // The new round starts at once, with a full ring; the old spread is
+      // handed over to `leaving` so it can animate out on top of it.
+      if (state.phase !== 'reveal') return state;
+      return {
+        ...newRound(state.round + 1),
+        leaving: {
+          round: state.round,
+          cards: state.tray.map((slot) => ({ slot, drawn: state.slots[slot] })),
+        },
+      };
+    case 'left':
+      return state.leaving ? { ...state, leaving: null } : state;
   }
 }
 
@@ -112,7 +131,7 @@ export default function DrawScreen() {
   const geo = useMemo(() => ringGeometry(width, height), [width, height]);
 
   const [state, dispatch] = useReducer(reducer, 0, newRound);
-  const { slots, tray, returning, phase } = state;
+  const { slots, tray, returning, phase, leaving } = state;
   const revealing = phase === 'reveal';
 
   /** Ring rotation in degrees. */
@@ -136,24 +155,21 @@ export default function DrawScreen() {
 
   const sideMargin = Spacing.md;
   const topBarBottom = insets.top + TOP_BAR_HEIGHT;
-  const trayCardWidth = width * 0.19;
-  const trayCardHeight = (trayCardWidth * geo.cardHeight) / geo.cardWidth;
-  const trayTop = topBarBottom + Spacing.sm + NUMBER_HEIGHT;
-  const trayY = trayTop + trayCardHeight / 2;
+  const trayCard = cardSize(width * 0.19);
+  const trayNumber = numberMetrics(trayCard.width);
+  const trayTop = topBarBottom + Spacing.sm + trayNumber.height;
+  const trayY = trayTop + trayCard.height / 2;
+  const trayMargin = sideMargin + Math.max(insets.left, insets.right);
 
   const bottomInset = Math.max(insets.bottom, Spacing.md);
-  const spread = revealing
-    ? computeSpread(
-        tray.length,
-        {
-          x: sideMargin + insets.left,
-          y: topBarBottom,
-          width: width - sideMargin * 2 - insets.left - insets.right,
-          height: height - bottomInset - BOTTOM_BAR_HEIGHT - topBarBottom,
-        },
-        width,
-      )
-    : null;
+  const spreadArea = {
+    x: sideMargin + insets.left,
+    y: topBarBottom,
+    width: width - sideMargin * 2 - insets.left - insets.right,
+    height: height - bottomInset - BOTTOM_BAR_HEIGHT - topBarBottom,
+  };
+  const spread = revealing ? computeSpread(tray.length, spreadArea, width) : null;
+  const leavingSpread = leaving ? computeSpread(leaving.cards.length, spreadArea, width) : null;
 
   // --- Actions --------------------------------------------------------------
 
@@ -196,8 +212,17 @@ export default function DrawScreen() {
     dispatch({ type: 'flipped' });
   }, []);
 
+  const handleAllLeft = useCallback(() => {
+    dispatch({ type: 'left' });
+  }, []);
+
+  // A round is saved at most once, even if this ran twice before a re-render.
+  const savedRound = useRef<number | null>(null);
+
   const handleReveal = () => {
     if (phase !== 'select' || tray.length === 0) return;
+    if (savedRound.current === state.round) return;
+    savedRound.current = state.round;
     const reading = createReading(tray.map((slot) => slots[slot]));
     // The reveal never waits on storage and never fails because of it.
     dispatch({ type: 'reveal' });
@@ -215,9 +240,53 @@ export default function DrawScreen() {
 
   const canReveal = !revealing && tray.length > 0;
   const emptySlots = [...tray, ...returning];
+
+  const spreadTarget = (layout: Spread | null, index: number): SpreadTarget | null => {
+    const center = layout?.centers[index];
+    if (!layout || !center) return null;
+    return {
+      x: center.x,
+      y: center.y,
+      width: layout.cardWidth,
+      height: layout.cardHeight,
+      numberSize: layout.numberSize,
+      numberHeight: layout.numberHeight,
+    };
+  };
+
+  // Every card that is out of the ring. The previous round's cards keep their
+  // keys, so the same components that were revealed are the ones that leave.
   const flying = [
-    ...tray.map((slot, index) => ({ slot, index, inTray: true })),
-    ...returning.map((slot) => ({ slot, index: -1, inTray: false })),
+    ...(leaving?.cards ?? []).map(({ slot, drawn }, index) => ({
+      key: `${leaving?.round}-${slot}`,
+      slot,
+      drawn,
+      index,
+      count: leaving?.cards.length ?? 0,
+      inTray: true,
+      leaving: true,
+      spread: spreadTarget(leavingSpread, index),
+    })),
+    ...tray.map((slot, index) => ({
+      key: `${state.round}-${slot}`,
+      slot,
+      drawn: slots[slot],
+      index,
+      count: tray.length,
+      inTray: true,
+      leaving: false,
+      spread: spreadTarget(spread, index),
+    })),
+    ...returning.map((slot) => ({
+      key: `${state.round}-${slot}`,
+      slot,
+      drawn: slots[slot],
+      index: -1,
+      count: tray.length,
+      inTray: false,
+      leaving: false,
+      spread: null,
+    })),
   ];
 
   return (
@@ -256,45 +325,38 @@ export default function DrawScreen() {
 
       {!revealing ? (
         <Text
-          style={[styles.counter, { top: trayTop + trayCardHeight + Spacing.sm + Spacing.xs }]}
+          style={[styles.counter, { top: trayTop + trayCard.height + Spacing.sm + Spacing.xs }]}
           accessibilityLabel={`${tray.length} of ${MAX_CARDS} cards selected`}>
           {tray.length} / {MAX_CARDS}
         </Text>
       ) : null}
 
       <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
-        {flying.map(({ slot, index, inTray }) => {
-          const drawn = slots[slot];
-          const card = getCard(drawn.cardId);
+        {flying.map((item) => {
+          const card = getCard(item.drawn.cardId);
           if (!card) return null;
-          const center = spread?.centers[index];
-          const target: SpreadTarget | null =
-            spread && inTray && center ? { x: center.x, y: center.y, width: spread.cardWidth } : null;
           return (
             <FlyingCard
-              key={`${state.round}-${slot}`}
-              slot={slot}
+              key={item.key}
+              slot={item.slot}
               card={card}
-              reversed={drawn.reversed}
-              index={index}
-              inTray={inTray}
-              trayX={trayCenterX(
-                Math.max(index, 0),
-                tray.length,
-                trayCardWidth,
-                width,
-                sideMargin + Math.max(insets.left, insets.right),
-              )}
+              reversed={item.drawn.reversed}
+              index={item.index}
+              inTray={item.inTray}
+              trayX={trayCenterX(Math.max(item.index, 0), item.count, trayCard.width, width, trayMargin)}
               trayY={trayY}
-              trayCardWidth={trayCardWidth}
-              spread={target}
-              isLast={index === tray.length - 1}
+              trayCard={trayCard}
+              trayNumber={trayNumber}
+              spread={item.spread}
+              isLast={item.index === item.count - 1}
+              leaving={item.leaving}
               geo={geo}
               rotation={rotation}
               exit={exit}
               onPress={handleTrayPress}
               onReturned={handleReturned}
               onAllFlipped={handleAllFlipped}
+              onAllLeft={handleAllLeft}
             />
           );
         })}
@@ -314,9 +376,9 @@ export default function DrawScreen() {
       {state.flipped ? (
         <Animated.View
           entering={FadeIn.duration(300)}
+          exiting={FadeOut.duration(200)}
           style={[styles.bottomBar, { bottom: bottomInset }]}>
           <TextButton label="NEW DRAW" color={Colors.gold} onPress={() => dispatch({ type: 'newDraw' })} />
-          <TextButton label="HISTORY" onPress={openHistory} />
         </Animated.View>
       ) : null}
     </View>
@@ -390,6 +452,5 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: Spacing.lg * 2,
   },
 });

@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import {
   GestureDetector,
@@ -8,6 +8,7 @@ import {
 } from 'react-native-gesture-handler';
 import Animated, {
   cancelAnimation,
+  useAnimatedReaction,
   useAnimatedStyle,
   useSharedValue,
   withDecay,
@@ -16,15 +17,21 @@ import Animated, {
 import { scheduleOnRN } from 'react-native-worklets';
 
 import { CardBack } from '@/components/card-art';
-import { SLOT_COUNT, SLOT_STEP, type RingGeometry } from '@/utils/ring-geometry';
+import {
+  SLOT_COUNT,
+  SLOT_STEP,
+  seamIndex,
+  slotStackOrder,
+  type RingGeometry,
+} from '@/utils/ring-geometry';
 
 const SLOTS = Array.from({ length: SLOT_COUNT }, (_, slot) => slot);
 const RAD_TO_DEG = 180 / Math.PI;
 
-type RingCardProps = { slot: number; visible: boolean; geo: RingGeometry };
+type RingCardProps = { slot: number; visible: boolean; order: number; geo: RingGeometry };
 
 /** One face-down card, fixed in the ring's own frame. Its slot never moves. */
-const RingCard = memo(function RingCard({ slot, visible, geo }: RingCardProps) {
+const RingCard = memo(function RingCard({ slot, visible, order, geo }: RingCardProps) {
   const angle = slot * SLOT_STEP;
   const rad = angle / RAD_TO_DEG;
   return (
@@ -39,9 +46,10 @@ const RingCard = memo(function RingCard({ slot, visible, geo }: RingCardProps) {
           // Long axis along the radius, top of the card facing outward.
           transform: [{ rotate: `${angle + 90}deg` }],
           opacity: visible ? 1 : 0,
+          zIndex: order,
         },
       ]}>
-      <CardBack width={geo.cardWidth} />
+      <CardBack width={geo.cardWidth} height={geo.cardHeight} />
     </View>
   );
 });
@@ -70,6 +78,19 @@ export const Ring = memo(function Ring({ geo, rotation, exit, emptySlots, enable
   const spinning = useSharedValue(false);
   const stoppedSpin = useSharedValue(false);
   const { cx, cy } = geo;
+
+  // Where the break in the stacking order currently is (see ring-geometry).
+  // It only changes when a card crosses the off-screen seam, and then only
+  // that one card is re-stacked, so this never runs per frame. The seam is
+  // more than a third of a turn from the visible arc, so the update landing a
+  // few frames late during a fast spin still happens out of sight.
+  const [seam, setSeam] = useState(() => seamIndex(0));
+  useAnimatedReaction(
+    () => seamIndex(rotation.get()),
+    (current, previous) => {
+      if (current !== previous) scheduleOnRN(setSeam, current);
+    },
+  );
 
   const pan = usePanGesture({
     enabled,
@@ -147,7 +168,13 @@ export const Ring = memo(function Ring({ geo, rotation, exit, emptySlots, enable
         <Animated.View
           style={[styles.wheel, { width: geo.radius * 2, height: geo.radius * 2 }, spinStyle]}>
           {SLOTS.map((slot) => (
-            <RingCard key={slot} slot={slot} geo={geo} visible={!emptySlots.includes(slot)} />
+            <RingCard
+              key={slot}
+              slot={slot}
+              geo={geo}
+              order={slotStackOrder(slot, seam)}
+              visible={!emptySlots.includes(slot)}
+            />
           ))}
         </Animated.View>
       </Animated.View>

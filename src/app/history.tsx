@@ -8,8 +8,9 @@ import { Colors, Spacing } from '@/constants/theme';
 import { getCard } from '@/data/deck';
 import { loadReadings, type Reading } from '@/storage/readings';
 import { formatCount, formatDateTime } from '@/utils/format';
+import { cardSize } from '@/utils/layout';
 
-const THUMB_WIDTH = 24;
+const THUMB = cardSize(24);
 
 type LoadState =
   | { status: 'loading' }
@@ -33,7 +34,7 @@ function ReadingRow({ reading, onPress }: { reading: Reading; onPress: (id: stri
           if (!card) return null;
           return (
             <View key={i} style={drawn.reversed ? styles.reversed : undefined}>
-              <CardFace card={card} width={THUMB_WIDTH} />
+              <CardFace card={card} width={THUMB.width} height={THUMB.height} simplified />
             </View>
           );
         })}
