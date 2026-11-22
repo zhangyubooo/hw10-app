@@ -23,25 +23,45 @@ const BORDER_INSET = VIEW_WIDTH * 0.05;
 const GLYPH_STROKE = 1.3;
 const THUMB_GLYPH_STROKE = 2.2;
 
-/**
- * Transparent margin, in points, drawn around every card inside its bitmap.
- * iOS does not antialias the edge of a layer, so a rotated card whose surface
- * reached the edge of its bitmap would have stair-stepped sides. With the
- * margin, the card's edge is ordinary antialiased drawing inside the bitmap.
- */
-const BLEED = 1;
+/** How far a card's shadow reaches past its edge, in points. */
+const SHADOW_REACH = 5;
+/** The shadow is this many stacked translucent outlines, each one step wider. */
+const SHADOW_STEPS = 5;
+const SHADOW_STEP_OPACITY = 0.07;
+const SHADOW_OUTLINES = Array.from({ length: SHADOW_STEPS }, (_, i) => SHADOW_STEPS - i);
 
-type CardSvgProps = { width: number; height: number; border?: boolean; children?: ReactNode };
+/**
+ * Transparent margin, in whole points, drawn around every card inside its
+ * bitmap. It does two jobs:
+ *
+ * - iOS does not antialias the edge of a layer, so a rotated card whose
+ *   surface reached the edge of its bitmap would have stair-stepped sides.
+ *   With the margin, the card's edge is antialiased drawing inside the bitmap.
+ * - It holds the card's soft shadow. The shadow is part of the same bitmap,
+ *   rasterised once with the card, so it falls on whatever card lies beneath
+ *   and costs nothing extra to move or rotate: no per-frame shadow rendering.
+ */
+const BLEED = SHADOW_REACH + 1;
+
+type CardSvgProps = {
+  width: number;
+  height: number;
+  border?: boolean;
+  shadow?: boolean;
+  children?: ReactNode;
+};
 
 /**
  * The card surface, optionally with the thin inset ink border shared by front
  * and back. It lays out as exactly `width` × `height`; the bleed hangs outside.
  * Pass sizes from `cardSize()` so the bitmap is a whole number of pixels.
  */
-function CardSvg({ width, height, border = true, children }: CardSvgProps) {
+function CardSvg({ width, height, border = true, shadow = true, children }: CardSvgProps) {
   // The 70 × 120 drawing maps onto exactly width × height points.
   const bleedX = (BLEED * VIEW_WIDTH) / width;
   const bleedY = (BLEED * VIEW_HEIGHT) / height;
+  // One shadow step, in drawing units.
+  const step = (SHADOW_REACH / SHADOW_STEPS) * (VIEW_WIDTH / width);
   return (
     <Svg
       width={width + BLEED * 2}
@@ -49,6 +69,22 @@ function CardSvg({ width, height, border = true, children }: CardSvgProps) {
       viewBox={`${-bleedX} ${-bleedY} ${VIEW_WIDTH + bleedX * 2} ${VIEW_HEIGHT + bleedY * 2}`}
       preserveAspectRatio="none"
       style={styles.bleed}>
+      {/* Widest first: the outlines pile up toward the card's edge, where the
+          shadow is darkest, and thin out to nothing at its reach. */}
+      {shadow
+        ? SHADOW_OUTLINES.map((n) => (
+            <Rect
+              key={n}
+              x={-n * step}
+              y={-n * step}
+              width={VIEW_WIDTH + n * step * 2}
+              height={VIEW_HEIGHT + n * step * 2}
+              rx={CORNER_RADIUS + n * step}
+              fill="#000"
+              fillOpacity={SHADOW_STEP_OPACITY}
+            />
+          ))
+        : null}
       <Rect width={VIEW_WIDTH} height={VIEW_HEIGHT} rx={CORNER_RADIUS} fill={Colors.card} />
       {border ? (
         <Rect
@@ -138,7 +174,7 @@ export const CardFace = memo(function CardFace({ card, width, height, simplified
   const lines = simplified ? [] : nameLines(card.name);
   const firstBaseline = lines.length === 1 ? 107 : 103.5;
   return (
-    <CardSvg width={width} height={height} border={!simplified}>
+    <CardSvg width={width} height={height} border={!simplified} shadow={!simplified}>
       <SvgText
         x={VIEW_WIDTH / 2}
         y={15.5}

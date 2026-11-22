@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import Animated, {
   Easing,
@@ -7,13 +7,16 @@ import Animated, {
   FadeOut,
   useAnimatedStyle,
   useSharedValue,
+  withDelay,
   withTiming,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { scheduleOnRN } from 'react-native-worklets';
 
 import { FlyingCard, type SpreadTarget } from '@/components/flying-card';
 import { Ring } from '@/components/ring';
 import { TextButton } from '@/components/text-button';
+import { TitleScreen } from '@/components/title-screen';
 import { ButtonText, Colors, MAX_CARDS, Spacing } from '@/constants/theme';
 import { getCard, shuffleDeck, type DrawnCard } from '@/data/deck';
 import { addReading, createReading } from '@/storage/readings';
@@ -25,6 +28,23 @@ const TOP_BAR_HEIGHT = 44;
 const BOTTOM_BAR_HEIGHT = 56;
 const REVEAL_SIZE = 88;
 const SAVE_ERROR_MS = 4000;
+
+const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
+const EASE_IN_OUT = Easing.bezier(0.77, 0, 0.175, 1);
+
+const RING_EXIT_MS = 520;
+/** The ring's entrance: out of the corner, turning into place as it arrives. */
+const RING_ENTER_MS = 750;
+const RING_ENTER_TURN = 70;
+/** The counter and REVEAL fade in as the ring settles. */
+const CHROME_DELAY_MS = 500;
+const CHROME_FADE_MS = 350;
+
+/**
+ * The title is shown once per cold launch. Module state lasts exactly as long
+ * as the JS runtime, so it survives navigation and new draws but not a restart.
+ */
+let titleDismissed = false;
 
 // ---------------------------------------------------------------------------
 // Round state
@@ -40,6 +60,8 @@ type RoundState = {
   /** Ring slots of cards currently flying back home. */
   returning: number[];
   phase: 'select' | 'reveal';
+  /** True once the ring has finished its entrance and can be touched. */
+  entered: boolean;
   /** True once every card in the spread is face-up. */
   flipped: boolean;
   saveFailed: boolean;
@@ -54,6 +76,7 @@ type RoundAction =
   | { type: 'pick'; slot: number }
   | { type: 'unpick'; slot: number }
   | { type: 'returned'; slot: number }
+  | { type: 'entered' }
   | { type: 'reveal' }
   | { type: 'flipped' }
   | { type: 'saveFailed' }
@@ -69,6 +92,7 @@ function newRound(round: number): RoundState {
     tray: [],
     returning: [],
     phase: 'select',
+    entered: false,
     flipped: false,
     saveFailed: false,
     leaving: null,
@@ -95,6 +119,8 @@ function reducer(state: RoundState, action: RoundAction): RoundState {
     case 'returned':
       if (!state.returning.includes(action.slot)) return state;
       return { ...state, returning: state.returning.filter((slot) => slot !== action.slot) };
+    case 'entered':
+      return state.entered ? state : { ...state, entered: true };
     case 'reveal':
       if (state.phase !== 'select' || state.tray.length === 0) return state;
       return { ...state, phase: 'reveal' };
@@ -134,16 +160,53 @@ export default function DrawScreen() {
   const { slots, tray, returning, phase, leaving } = state;
   const revealing = phase === 'reveal';
 
+  const [started, setStarted] = useState(titleDismissed);
+  const dismissTitle = () => {
+    titleDismissed = true;
+    setStarted(true);
+  };
+
+  /** The ring is off screen behind the title and during a reveal. */
+  const ringAway = !started || revealing;
+
   /** Ring rotation in degrees. */
   const rotation = useSharedValue(0);
   /** 0 = ring on screen, 1 = ring gone toward the corner. */
-  const exit = useSharedValue(0);
+  const exit = useSharedValue(1);
+  /** Opacity of the History button: it fades in once, after the title. */
+  const historyIn = useSharedValue(0);
+  /** Opacity of the counter and REVEAL: they fade in after every entrance. */
+  const chromeIn = useSharedValue(0);
 
+  const handleEntered = useCallback(() => {
+    dispatch({ type: 'entered' });
+  }, []);
+
+  // One entrance for both the first appearance and every NEW DRAW: the ring
+  // comes out of the corner while turning into place, then the controls fade
+  // in. The ring cannot be touched until it has arrived (`entered`), so the
+  // turn is never interrupted and a tap never lands on a moving card.
   useEffect(() => {
+    if (ringAway) {
+      exit.set(withTiming(1, { duration: RING_EXIT_MS, easing: EASE_IN_OUT }));
+      chromeIn.set(withTiming(0, { duration: 200 }));
+      return;
+    }
+    const settle = { duration: RING_ENTER_MS, easing: EASE_OUT };
+    const home = rotation.get();
+    rotation.set(home - RING_ENTER_TURN);
+    rotation.set(withTiming(home, settle));
     exit.set(
-      withTiming(revealing ? 1 : 0, { duration: 520, easing: Easing.bezier(0.77, 0, 0.175, 1) }),
+      withTiming(0, settle, (finished) => {
+        'worklet';
+        if (finished) scheduleOnRN(handleEntered);
+      }),
     );
-  }, [exit, revealing]);
+    const fadeIn = () =>
+      withDelay(CHROME_DELAY_MS, withTiming(1, { duration: CHROME_FADE_MS, easing: EASE_OUT }));
+    historyIn.set(fadeIn());
+    chromeIn.set(fadeIn());
+  }, [chromeIn, exit, handleEntered, historyIn, ringAway, rotation]);
 
   useEffect(() => {
     if (!state.saveFailed) return;
@@ -233,10 +296,15 @@ export default function DrawScreen() {
 
   // --- Render ---------------------------------------------------------------
 
-  const cornerExitStyle = useAnimatedStyle(() => {
+  const revealStyle = useAnimatedStyle(() => {
     const offset = exit.get() * geo.exitDistance;
-    return { transform: [{ translateX: offset }, { translateY: offset }] };
+    return {
+      opacity: chromeIn.get(),
+      transform: [{ translateX: offset }, { translateY: offset }],
+    };
   });
+  const counterStyle = useAnimatedStyle(() => ({ opacity: chromeIn.get() }));
+  const historyStyle = useAnimatedStyle(() => ({ opacity: historyIn.get() }));
 
   const canReveal = !revealing && tray.length > 0;
   const emptySlots = [...tray, ...returning];
@@ -296,7 +364,7 @@ export default function DrawScreen() {
         rotation={rotation}
         exit={exit}
         emptySlots={emptySlots}
-        enabled={!revealing}
+        enabled={!revealing && state.entered}
         onTap={handleRingTap}
       />
 
@@ -304,7 +372,7 @@ export default function DrawScreen() {
         style={[
           styles.revealWrap,
           { right: Spacing.lg + insets.right, bottom: bottomInset + Spacing.xs },
-          cornerExitStyle,
+          revealStyle,
         ]}>
         <Pressable
           onPress={handleReveal}
@@ -324,11 +392,15 @@ export default function DrawScreen() {
       </Animated.View>
 
       {!revealing ? (
-        <Text
-          style={[styles.counter, { top: trayTop + trayCard.height + Spacing.sm + Spacing.xs }]}
+        <Animated.Text
+          style={[
+            styles.counter,
+            { top: trayTop + trayCard.height + Spacing.sm + Spacing.xs },
+            counterStyle,
+          ]}
           accessibilityLabel={`${tray.length} of ${MAX_CARDS} cards selected`}>
           {tray.length} / {MAX_CARDS}
-        </Text>
+        </Animated.Text>
       ) : null}
 
       <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
@@ -365,7 +437,9 @@ export default function DrawScreen() {
       <View
         style={[styles.topBar, { top: insets.top, left: sideMargin + insets.left, right: sideMargin + insets.right }]}
         pointerEvents="box-none">
-        <TextButton label="History" onPress={openHistory} textStyle={styles.historyText} />
+        <Animated.View style={historyStyle}>
+          <TextButton label="History" onPress={openHistory} textStyle={styles.historyText} />
+        </Animated.View>
         {state.saveFailed ? (
           <Animated.Text entering={FadeIn.duration(200)} style={styles.saveError} accessibilityRole="alert">
             {"Couldn't save this reading."}
@@ -381,6 +455,8 @@ export default function DrawScreen() {
           <TextButton label="NEW DRAW" color={Colors.gold} onPress={() => dispatch({ type: 'newDraw' })} />
         </Animated.View>
       ) : null}
+
+      {started ? null : <TitleScreen onDismiss={dismissTitle} />}
     </View>
   );
 }
@@ -424,8 +500,6 @@ const styles = StyleSheet.create({
   reveal: {
     width: REVEAL_SIZE,
     height: REVEAL_SIZE,
-    borderRadius: REVEAL_SIZE / 2,
-    backgroundColor: Colors.gold,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -433,16 +507,15 @@ const styles = StyleSheet.create({
     opacity: 0.3,
   },
   revealPressed: {
-    opacity: 0.8,
-    transform: [{ scale: 0.97 }],
+    opacity: 0.5,
   },
   revealText: {
     ...ButtonText,
-    color: Colors.ink,
-    fontSize: 12,
-    letterSpacing: 2,
+    color: Colors.gold,
+    fontSize: 15,
+    letterSpacing: 3,
     // Letter spacing trails each glyph; nudge so the word looks centred.
-    paddingLeft: 2,
+    paddingLeft: 3,
   },
   bottomBar: {
     position: 'absolute',
