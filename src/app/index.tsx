@@ -1,5 +1,6 @@
 import * as Device from 'expo-device';
-import { Platform, StyleSheet } from 'react-native';
+import { useState } from 'react';
+import { Platform, Pressable, StyleSheet, TextInput } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AnimatedIcon } from '@/components/animated-icon';
@@ -29,6 +30,9 @@ function getDevMenuHint() {
 }
 
 export default function HomeScreen() {
+  const [name, setName] = useState('');
+  const [count, setCount] = useState(0);
+
   return (
     <ThemedView style={styles.container}>
       <SafeAreaView style={styles.safeArea}>
@@ -37,6 +41,20 @@ export default function HomeScreen() {
           <ThemedText type="title" style={styles.title}>
             Welcome to&nbsp;Expo
           </ThemedText>
+
+          {/* --- useState demo (Step 2 practice) --- */}
+          <TextInput
+            style={styles.input}
+            placeholder="Type your name"
+            placeholderTextColor="#8E8E93"
+            value={name}
+            onChangeText={setName}
+          />
+          <ThemedText>Hello, {name || 'stranger'}!</ThemedText>
+          <Pressable style={styles.button} onPress={() => setCount(count + 1)}>
+            <ThemedText style={styles.buttonText}>Tapped {count} times</ThemedText>
+          </Pressable>
+          {/* --- end demo --- */}
         </ThemedView>
 
         <ThemedText type="code" style={styles.code}>
@@ -87,6 +105,26 @@ const styles = StyleSheet.create({
   },
   code: {
     textTransform: 'uppercase',
+  },
+  input: {
+    alignSelf: 'stretch',
+    backgroundColor: '#FFFFFF',
+    color: '#111111',
+    borderWidth: 1,
+    borderColor: '#C7C7CC',
+    borderRadius: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    fontSize: 16,
+  },
+  button: {
+    backgroundColor: '#208AEF',
+    borderRadius: 12,
+    paddingHorizontal: 24,
+    paddingVertical: 12,
+  },
+  buttonText: {
+    color: '#FFFFFF',
   },
   stepContainer: {
     gap: Spacing.three,
