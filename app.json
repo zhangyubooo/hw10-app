@@ -37,6 +37,23 @@
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
+    },
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "e4c0a65f-bf76-4aa3-8e17-73fac4d0c5e5"
+      }
+    },
+    "owner": "zhangyubooo",
+    "runtimeVersion": {
+      "policy": "sdkVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/e4c0a65f-bf76-4aa3-8e17-73fac4d0c5e5"
     }
   }
 }
